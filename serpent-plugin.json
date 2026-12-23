@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "com.serpent.image-dedup",
   "version": "1.0.0",
-  "name": "Image Deduplicator",
+  "name": "图片去重",
   "description": "Find duplicate images by perceptual hash and keep the sharpest, highest-resolution copy. Preview before moving duplicates to trash.",
   "locales": {
     "zh-CN": {
