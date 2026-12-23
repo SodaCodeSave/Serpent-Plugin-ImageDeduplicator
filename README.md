@@ -1,43 +1,45 @@
-# Image Deduplicator
+# 图片去重
 
-Find duplicate images in Serpent by perceptual hash and keep the sharpest, highest-resolution copy. Duplicates are only moved to trash after you review the preview.
+简体中文 | [English](./README.en.md)
 
-## Features
+基于感知哈希找出 Serpent 资源库中的重复图片，自动保留更清晰的一张。确认预览后，其余图片移入回收站，可随时恢复。
 
-- **Selection mode**: right-click selected images → "图片去重：选中图片".
-- **Library mode**: workspace menu → "图片去重：扫描整个库", with a scan settings dialog and a background Job with progress and cancellation.
-- **Duplicate detection**: 64-bit pHash from a 256x256 grayscale decode; configurable Hamming distance threshold (default 8) catches resized, recompressed, and lightly edited copies.
-- **Clarity ranking**: pixel count first, then Laplacian variance (sharpness) on the normalized 256x256 image, then file size. The best image in each group is kept.
-- **Safe deletion**: preview dialog shows thumbnails for every duplicate group with resolution, clarity score, and hash distance, and each image can be checked or unchecked (with select-all / invert). The clearest image in each group is always kept; unchecking a blurry duplicate preserves it. Images load through Serpent's native library media URLs; hovering a thumbnail opens a cursor-following dual magnifier that shows the kept and dropped full-resolution images at the same relative position, with mouse-wheel zoom from 1.5× to 8× and a plain #fff page background. Confirming calls `assets.moveToTrash` only for checked duplicates in groups whose kept image is also checked, so everything is recoverable from Serpent's trash.
+## 功能
 
-## Runtime and permissions
+- **选中去重**：右键选中的图片 →「图片去重：选中图片」。
+- **全库扫描**：工作区菜单 →「图片去重：扫描整个库」，先设置参数，再以可取消的后台 Job 执行。
+- **判重算法**：将图片解码为 256x256 灰度图，计算 64 位 pHash；按汉明距离阈值（默认 8）分组，能识别缩放、重压缩、轻微调色后的同图。
+- **清晰度排序**：像素数优先，同分辨率比较 256x256 归一化图上的拉普拉斯方差（锐度），再参考文件体积。每组保留评分最高的一张。
+- **安全删除**：预览弹窗直接显示每组图片的缩略图、分辨率、清晰度分数和汉明距离；图片通过 Serpent 原生库媒体链接加载。每张图可单独勾选或取消勾选（支持全选/反选），取消勾选某张较模糊图即可保住它，每组始终自动保留最清晰 1 张。鼠标悬浮到缩略图上，光标处会浮出双图放大镜，同步显示「保留」与「待删」两张高清原图的同一位置，跟随指针移动取景，滚轮可调 1.5×–8× 倍率，页面背景为纯白 #fff。确认后仅对保留图也已勾选的组内、勾选的待删项调用 `assets.moveToTrash`，不是永久删除；点击取消或全部取消勾选不会移动任何图片。
 
-`runtime.mode` is `unrestricted`. This plugin runs in a local Node.js utility process and spawns the host-provided FFmpeg/ffprobe binaries to decode images. It has direct Node capability; the declared permissions are Serpent API capability gates and user risk disclosure, **not** a sandbox boundary around Node code. It makes no network requests, stores no plugin data, and bundles no native modules, third-party binaries, or npm dependencies.
+## 运行模式与权限
 
-Declared permissions: `library.read`, `asset.read`, `content.read`, `trash.write`, `media.binaries`, `storage.read`, `ui.dialogs`, `ui.notify`, `job.manage`.
+本插件使用 `unrestricted` 模式，运行在本地 Node.js 子进程中，并调用 Serpent 自带的 FFmpeg / ffprobe 解码图片。非受限模式拥有完整 Node 能力，权限清单是 Serpent API 的能力门槛与风险披露，**不是**对 Node 代码的沙箱限制。插件不发起网络请求、不写入插件私有数据目录，也不捆绑原生模块、第三方二进制或 npm 依赖。
 
-Supported formats: JPG/JPEG, PNG, WebP, BMP, GIF (first frame), AVIF, TIFF, subject to the host FFmpeg build. Linked assets are excluded by default and can be enabled in settings.
+声明权限：`library.read`、`asset.read`、`content.read`、`trash.write`、`media.binaries`、`storage.read`、`ui.dialogs`、`ui.notify`、`job.manage`。
 
-## Settings
+支持格式：JPG/JPEG、PNG、WebP、BMP、GIF（首帧）、AVIF、TIFF，具体取决于宿主 FFmpeg 构建。默认不处理链接资产，可在设置中开启。
 
-| Setting | Default | Meaning |
+## 设置项
+
+| 设置 | 默认值 | 说明 |
 | --- | --- | --- |
-| `similarity-threshold` | 8 | Max pHash Hamming distance; lower is stricter |
-| `min-pixels` | 0 | Skip images below this pixel count |
-| `max-image-bytes` | 20 | Skip images larger than this many MB |
-| `workers` | 3 | Concurrent decode subprocesses |
-| `include-linked` | false | Include linked assets |
+| `similarity-threshold` | 8 | pHash 汉明距离阈值，越小越严格 |
+| `min-pixels` | 0 | 跳过像素数低于该值的图片 |
+| `max-image-bytes` | 20 | 跳过超过该体积（MB）的图片 |
+| `workers` | 3 | 并发解码进程数 |
+| `include-linked` | false | 是否包含链接资产 |
 
-## Supported platforms
+## 支持平台
 
-`any` — pure JavaScript with no bundled native binaries. Runs on `darwin-arm64`, `darwin-x64`, `win32-x64`, `win32-arm64`, `linux-x64`, and `linux-arm64` using Serpent's bundled FFmpeg/ffprobe.
+`any` — 纯 JavaScript，无捆绑原生二进制；兼容 `darwin-arm64`、`darwin-x64`、`win32-x64`、`win32-arm64`、`linux-x64`、`linux-arm64`，使用 Serpent 自带的 FFmpeg / ffprobe。
 
-## Installation
+## 安装
 
-Install from **Settings → Plugins → Plugin Community**, or go to **Advanced Install** and paste `https://github.com/SodaCodeSave/Serpent-Plugin-ImageDeduplicator`, or download `com.serpent.image-dedup-1.0.0-any.zip` from the [latest Release](https://github.com/SodaCodeSave/Serpent-Plugin-ImageDeduplicator/releases/latest) and select **Local ZIP**. Trust and enable the plugin in plugin settings before use.
+可在「设置 → 插件 → 插件社区」直接安装，或在「高级安装」中粘贴 `https://github.com/SodaCodeSave/Serpent-Plugin-ImageDeduplicator`，也可从[最新 Release](https://github.com/SodaCodeSave/Serpent-Plugin-ImageDeduplicator/releases/latest) 下载 `com.serpent.image-dedup-1.0.0-any.zip` 后选择「本地 ZIP」。安装后需在插件设置中信任并启用。
 
-Release ZIPs contain flat relative POSIX paths and ship with `SHA256SUMS`. No `npm install` or build step is required.
+Release ZIP 内为平铺的相对 POSIX 路径，附带 `SHA256SUMS`；无需执行 `npm install` 或构建步骤。
 
-## License
+## 许可
 
 MIT
