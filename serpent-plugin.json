@@ -1,0 +1,140 @@
+{
+  "manifestVersion": 1,
+  "id": "com.serpent.image-dedup",
+  "version": "1.0.0",
+  "name": "Image Deduplicator",
+  "description": "Find duplicate images by perceptual hash and keep the sharpest, highest-resolution copy. Preview before moving duplicates to trash.",
+  "locales": {
+    "zh-CN": {
+      "name": "图片去重",
+      "description": "基于感知哈希识别重复图片，按分辨率与锐度自动保留更清晰的一张，预览确认后将其余移入回收站。"
+    },
+    "en": {
+      "name": "Image Deduplicator",
+      "description": "Group duplicate images by perceptual hash, keep the sharpest highest-resolution copy, and move the rest to trash after preview."
+    }
+  },
+  "author": "SodaCodeSave",
+  "license": "MIT",
+  "repository": "https://github.com/SodaCodeSave/Serpent-Plugin-ImageDeduplicator",
+  "engines": {
+    "serpent": ">=0.1.0 <1.0.0",
+    "pluginApi": 1
+  },
+  "runtime": {
+    "mode": "unrestricted",
+    "entry": "entry/main.js",
+    "instanceScope": "global"
+  },
+  "permissions": [
+    "library.read",
+    "asset.read",
+    "content.read",
+    "trash.write",
+    "media.binaries",
+    "storage.read",
+    "ui.dialogs",
+    "ui.notify",
+    "job.manage"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "dedup-selection",
+        "title": "图片去重：选中图片"
+      },
+      {
+        "id": "dedup-library",
+        "title": "图片去重：扫描整个库"
+      }
+    ],
+    "menus": {
+      "asset": [
+        {
+          "command": "dedup-selection",
+          "group": "analysis",
+          "when": "selection.extensions intersects ['jpg','jpeg','jpe','jfif','png','webp','bmp','gif','avif','tif','tiff']",
+          "enablement": "library.open && library.writable"
+        }
+      ],
+      "workspace": [
+        {
+          "command": "dedup-library",
+          "enablement": "library.open && library.writable"
+        }
+      ]
+    },
+    "inspector": [],
+    "viewerActions": [],
+    "shortcuts": [],
+    "views": [],
+    "settings": [
+      {
+        "id": "similarity-threshold",
+        "title": "相似度阈值（汉明距离）",
+        "description": "两张图的 64 位 pHash 汉明距离不超过该值即视为重复；数值越小越严格。",
+        "type": "slider",
+        "default": 8,
+        "minimum": 0,
+        "maximum": 24,
+        "step": 1
+      },
+      {
+        "id": "min-pixels",
+        "title": "最小像素数",
+        "description": "跳过像素数低于该值的图片；0 表示不限制。",
+        "type": "number",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 100000000,
+        "step": 10000
+      },
+      {
+        "id": "max-image-bytes",
+        "title": "单张最大体积（MB）",
+        "description": "超过该体积的图片会被跳过，避免内存和 IPC 压力。",
+        "type": "number",
+        "default": 20,
+        "minimum": 1,
+        "maximum": 100,
+        "step": 1
+      },
+      {
+        "id": "workers",
+        "title": "并发解码数",
+        "description": "同时解码图片的子进程数量。",
+        "type": "slider",
+        "default": 3,
+        "minimum": 1,
+        "maximum": 6,
+        "step": 1
+      },
+      {
+        "id": "include-linked",
+        "title": "包含链接资产",
+        "description": "关闭时只处理托管在资源库内的图片。",
+        "type": "boolean",
+        "default": false
+      }
+    ],
+    "hooks": [],
+    "dialogs": [
+      {
+        "id": "dedup-preview",
+        "title": "图片去重预览",
+        "entry": "entry/ui/preview.html",
+        "width": 1080,
+        "height": 720
+      }
+    ],
+    "jobs": [
+      {
+        "id": "dedup",
+        "title": "图片去重",
+        "recovery": "idempotent"
+      }
+    ],
+    "providers": [],
+    "themes": []
+  }
+}

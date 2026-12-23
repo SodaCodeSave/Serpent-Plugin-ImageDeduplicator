@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>图片去重预览</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #fff;
+      --surface: #fff;
+      --text: #1c1f22;
+      --muted: #6b7280;
+      --border: #dfe2e6;
+      --accent: var(--serpent-plugin-ref-accent, #3b82f6);
+      --keep: #16a34a;
+      --drop: #ea580c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #fff;
+      color: var(--text);
+      font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    .wrap { padding: 16px 20px 28px; }
+    .summary {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 18px;
+      align-items: baseline;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .summary strong { font-size: 14px; }
+    .summary span { color: var(--muted); }
+    .selection-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      align-items: center;
+      margin-bottom: 14px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .selection-bar button {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 4px 10px;
+      font: inherit;
+      cursor: pointer;
+    }
+    .selection-bar button:hover { border-color: var(--accent); }
+    .card.unchecked { opacity: .42; }
+    .card-check {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 9px 0;
+      font-size: 11px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .card-check input { accent-color: var(--accent); margin: 0; cursor: pointer; }
+    .hint {
+      margin: 0 0 14px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .group {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px 14px;
+      margin-bottom: 12px;
+    }
+    .group-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 10px;
+      font-weight: 600;
+    }
+    .group-head small { color: var(--muted); font-weight: 400; }
+    .cards {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .card {
+      width: 192px;
+      border: 2px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--bg);
+    }
+    .card.keep { border-color: var(--keep); }
+    .card.drop { border-color: var(--drop); }
+    .thumb {
+      height: 128px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      cursor: crosshair;
+      background-color: #808080;
+      background-image:
+        linear-gradient(45deg, #9a9a9a 25%, transparent 25%),
+        linear-gradient(-45deg, #9a9a9a 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #9a9a9a 75%),
+        linear-gradient(-45deg, transparent 75%, #9a9a9a 75%);
+      background-size: 16px 16px;
+      background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    }
+    .thumb img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+    .badge {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #fff;
+    }
+    .card.keep .badge { background: var(--keep); }
+    .card.drop .badge { background: var(--drop); }
+    .meta { padding: 7px 9px 9px; }
+    .name {
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-bottom: 3px;
+    }
+    .line { color: var(--muted); font-size: 11px; display: flex; justify-content: space-between; gap: 6px; }
+    .error-box {
+      padding: 20px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--muted);
+    }
+    .lens {
+      position: fixed;
+      z-index: 9999;
+      pointer-events: none;
+      display: none;
+      padding: 6px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, .22);
+    }
+    .lens.active { display: block; }
+    .lens-bar {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 0 4px 5px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+    .lens-grid { display: flex; gap: 6px; }
+    .lens-pane {
+      position: relative;
+      width: 240px;
+      height: 240px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background-color: #808080;
+      background-image:
+        linear-gradient(45deg, #9a9a9a 25%, transparent 25%),
+        linear-gradient(-45deg, #9a9a9a 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #9a9a9a 75%),
+        linear-gradient(-45deg, transparent 75%, #9a9a9a 75%);
+      background-size: 16px 16px;
+      background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    }
+    .lens-pane img {
+      position: absolute;
+      left: 0;
+      top: 0;
+      max-width: none;
+      max-height: none;
+      transform-origin: 0 0;
+      display: block;
+    }
+    .lens-pane::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 10px;
+      height: 10px;
+      margin: -5px 0 0 -5px;
+      border: 1px solid rgba(0, 0, 0, .6);
+      border-radius: 50%;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, .8);
+    }
+    .lens-tag {
+      position: absolute;
+      left: 6px;
+      top: 6px;
+      z-index: 1;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #fff;
+      background: rgba(0, 0, 0, .6);
+    }
+    .cursor-dot {
+      position: fixed;
+      z-index: 9998;
+      pointer-events: none;
+      display: none;
+      width: 12px;
+      height: 12px;
+      margin: -6px 0 0 -6px;
+      border: 1px solid #fff;
+      border-radius: 50%;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, .75);
+    }
+    .cursor-dot.active { display: block; }
+  </style>
+</head>
+<body>
+  <div class="wrap" id="content"><div class="error-box">正在读取预览数据…</div></div>
+
+  <div class="lens" id="lens">
+    <div class="lens-bar"><span id="lens-title">清晰度对比</span><span id="lens-zoom">放大 3.0×</span></div>
+    <div class="lens-grid" id="lens-grid"></div>
+  </div>
+  <div class="cursor-dot" id="cursor-dot"></div>
+
+  <script src="./preview.js"></script>
+</body>
+</html>
