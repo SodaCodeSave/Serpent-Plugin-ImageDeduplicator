@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-TOP_FILES = ("serpent-plugin.json", "README.md", "README.zh-CN.md", "LICENSE")
+TOP_FILES = ("serpent-plugin.json", "README.md", "README.zh-CN.md", "README.en.md", "LICENSE")
 ENTRY_DIR = "entry"
 
 

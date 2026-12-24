@@ -1,6 +1,8 @@
 'use strict';
 
 const { spawn } = require('node:child_process');
+const { openFeatureCache, sha256 } = require('./feature-cache');
+const { hammingDistance, groupDuplicates } = require('./grouping');
 
 const IMAGE_EXTENSIONS = new Set([
   'jpg', 'jpeg', 'jpe', 'jfif', 'png', 'webp', 'bmp', 'gif', 'avif', 'tif', 'tiff',
@@ -18,6 +20,9 @@ const DEFAULTS = {
   'max-image-bytes': 20,
   workers: 3,
   'include-linked': false,
+  'use-cache': true,
+  'exact-only': false,
+  'force-rescan': false,
 };
 
 const DCT_COS = Array.from({ length: 8 }, (_, k) => Float64Array.from(
@@ -78,6 +83,9 @@ async function loadOptions(serpent, overrides) {
   options['max-image-bytes'] = clampNumber(options['max-image-bytes'], 1, 100, DEFAULTS['max-image-bytes']);
   options.workers = Math.round(clampNumber(options.workers, 1, 6, DEFAULTS.workers));
   options['include-linked'] = Boolean(options['include-linked']);
+  options['use-cache'] = options['use-cache'] !== false;
+  options['exact-only'] = options['exact-only'] === true;
+  options['force-rescan'] = overrides && overrides['force-rescan'] === true;
   return options;
 }
 
@@ -239,22 +247,6 @@ function perceptualHash(gray) {
   return hash.toString(16).padStart(16, '0');
 }
 
-function hammingDistance(leftHex, rightHex) {
-  let bits = BigInt(`0x${leftHex}`) ^ BigInt(`0x${rightHex}`);
-  let distance = 0;
-  while (bits !== 0n) {
-    bits &= bits - 1n;
-    distance += 1;
-  }
-  return distance;
-}
-
-function compareClarity(left, right) {
-  if (left.pixels !== right.pixels) return right.pixels - left.pixels;
-  if (left.sharpness !== right.sharpness) return right.sharpness - left.sharpness;
-  return right.byteSize - left.byteSize;
-}
-
 function clarityScore(item, max) {
   const ratio = (value, ceiling) => {
     if (value <= 0 || ceiling <= 0) return 0;
@@ -265,17 +257,6 @@ function clarityScore(item, max) {
     + 30 * ratio(item.sharpness, max.sharpness)
     + 10 * ratio(item.byteSize, max.byteSize),
   );
-}
-
-function groupDuplicates(features, threshold) {
-  const sorted = [...features].sort(compareClarity);
-  const groups = [];
-  for (const item of sorted) {
-    const target = groups.find((group) => hammingDistance(group[0].hash, item.hash) <= threshold);
-    if (target) target.push(item);
-    else groups.push([item]);
-  }
-  return groups.filter((group) => group.length > 1);
 }
 
 function pageItems(page) {
@@ -327,59 +308,99 @@ async function mapWithConcurrency(items, limit, worker, signal) {
       results[index] = await worker(items[index], index);
     }
   });
-  await Promise.all(runners);
+  const settled = await Promise.allSettled(runners);
+  const failed = settled.find(item => item.status === 'rejected');
+  if (failed) throw failed.reason;
   return results;
 }
 
-async function analyzeAssets(scoped, assets, options, binaries, signal, reportProgress) {
-  const features = [];
+async function analyzeAssets(scoped, assets, options, binaries, signal, reportProgress, cache, stats) {
   const skipped = [];
   let done = 0;
   let lastReport = 0;
+  const known = new Map();
+  const byDigest = new Map();
 
-  await mapWithConcurrency(assets, options.workers, async (asset) => {
+  // Prime SHA-256 reuse from verified revision cache hits before starting
+  // concurrent decoders. A newly imported exact copy can reuse those features.
+  for (const asset of assets) {
+    if (Number(asset.byteSize) > options['max-image-bytes'] * 1024 * 1024) continue;
+    const feature = cache.get(asset);
+    if (feature) {
+      known.set(asset.id, feature);
+      byDigest.set(feature.digest, Promise.resolve(feature));
+    }
+  }
+
+  const rows = await mapWithConcurrency(assets, options.workers, async (asset) => {
     const name = String(asset.name || asset.relativeFilePath || asset.id || '未知图片');
     try {
       if (options['include-linked'] === false && asset.locationKind === 'linked') {
         skipped.push({ name, reason: '链接资产' });
-        return;
+        return null;
       }
       if (IMAGE_EXTENSIONS.has(extensionOf(asset)) === false) {
         skipped.push({ name, reason: '格式不支持' });
-        return;
+        return null;
       }
-      const byteSize = Number(asset.byteSize) || 0;
-      if (byteSize > options['max-image-bytes'] * 1024 * 1024) {
+      const limitBytes = Math.floor(options['max-image-bytes'] * 1024 * 1024);
+      if (Number(asset.byteSize) > limitBytes) {
         skipped.push({ name, reason: '超过体积上限' });
-        return;
+        return null;
       }
-      const content = await scoped.assets.readContent(asset.id);
-      if (content.truncated) {
-        skipped.push({ name, reason: '内容被截断' });
-        return;
+      let feature = known.get(asset.id);
+      let byteSize = Number(asset.byteSize) || 0;
+      let revisionId = asset.currentRevisionId;
+      if (feature) {
+        stats.cacheHits += 1;
+      } else {
+        const content = await scoped.assets.readContent(asset.id);
+        if (content.truncated) {
+          skipped.push({ name, reason: '内容被截断' });
+          return null;
+        }
+        const buffer = Buffer.from(content.dataBase64, 'base64');
+        byteSize = buffer.length;
+        revisionId = content.revisionId;
+        if (byteSize > limitBytes) {
+          skipped.push({ name, reason: '超过体积上限' });
+          return null;
+        }
+        if (signal && signal.aborted) throw new Error('cancelled');
+        const digest = sha256(buffer);
+        let pending = byDigest.get(digest);
+        if (pending) {
+          stats.exactReuses += 1;
+        } else {
+          stats.decoded += 1;
+          pending = (async () => {
+            const { width, height } = await probeDimensions(buffer, binaries.ffprobePath, signal);
+            const gray = await decodeGray(buffer, binaries.ffmpegPath, signal);
+            return { width, height, sharpness: laplacianVariance(gray, GRAY_SIZE),
+              hash: perceptualHash(gray), digest };
+          })();
+          byDigest.set(digest, pending);
+        }
+        try {
+          feature = await pending;
+        } catch (error) {
+          // Do not keep failed entries; a future scan may retry.
+          if (byDigest.get(digest) === pending) byDigest.delete(digest);
+          throw error;
+        }
+        cache.remember(asset, revisionId, byteSize, feature);
       }
-      const buffer = Buffer.from(content.dataBase64, 'base64');
       if (signal && signal.aborted) throw new Error('cancelled');
-      const { width, height } = await probeDimensions(buffer, binaries.ffprobePath, signal);
-      const pixels = width * height;
+      const pixels = feature.width * feature.height;
       if (pixels < options['min-pixels']) {
         skipped.push({ name, reason: '像素数过小' });
-        return;
+        return null;
       }
-      const gray = await decodeGray(buffer, binaries.ffmpegPath, signal);
-      features.push({
-        id: asset.id,
-        name,
-        width,
-        height,
-        pixels,
-        byteSize,
-        sharpness: laplacianVariance(gray, GRAY_SIZE),
-        hash: perceptualHash(gray),
-      });
+      return { id: asset.id, name, ...feature, pixels, byteSize, revisionId, locationKind: asset.locationKind };
     } catch (error) {
       if (isCancelled(signal, error)) throw error;
       skipped.push({ name, reason: errorMessage(error) });
+      return null;
     } finally {
       done += 1;
       const now = Date.now();
@@ -390,7 +411,50 @@ async function analyzeAssets(scoped, assets, options, binaries, signal, reportPr
     }
   }, signal);
 
-  return { features, skipped };
+  return { features: rows.filter(Boolean), skipped };
+}
+
+// The host's trash API has no expected-revision parameter. Re-check the exact
+// previewed IDs immediately before moving them; never delete a changed asset
+// or any loser if its selected keeper changed. Linked/missing-revision assets
+// require a fresh full-content digest, not a cached revision.
+async function revalidateTargets(scoped, groups, selectedIds, signal) {
+  const selectedGroups = groups.filter(group => selectedIds.has(group[0].id))
+    .map(group => [group[0], ...group.slice(1).filter(item => selectedIds.has(item.id))])
+    .filter(group => group.length > 1);
+  const items = selectedGroups.flat();
+  if (!items.length) return { targets: [], changed: 0 };
+  const current = new Map((await listByIDs(scoped, items.map(item => item.id))).map(item => [item.id, item]));
+  const validate = async item => {
+    if (signal && signal.aborted) throw new Error('cancelled');
+    const asset = current.get(item.id);
+    if (!asset || Number(asset.byteSize) !== item.byteSize) return false;
+    if (item.locationKind === 'managed' && asset.locationKind === 'managed'
+      && typeof item.revisionId === 'string' && item.revisionId && asset.currentRevisionId) {
+      return item.revisionId === asset.currentRevisionId;
+    }
+    try {
+      const content = await scoped.assets.readContent(item.id);
+      if (signal && signal.aborted) throw new Error('cancelled');
+      return !content.truncated && sha256(Buffer.from(content.dataBase64, 'base64')) === item.digest;
+    } catch (error) {
+      if (isCancelled(signal, error)) throw error;
+      return false;
+    }
+  };
+  const targets = [];
+  let changed = 0;
+  for (const group of selectedGroups) {
+    if (!await validate(group[0])) {
+      changed += group.length - 1;
+      continue;
+    }
+    for (const item of group.slice(1)) {
+      if (await validate(item)) targets.push(item);
+      else changed += 1;
+    }
+  }
+  return { targets, changed };
 }
 
 function buildPreviewPayload(groups, summary) {
@@ -398,7 +462,7 @@ function buildPreviewPayload(groups, summary) {
   return {
     version: 2,
     summary,
-    truncated: groups.length > cappedGroups.length,
+    truncated: groups.length > cappedGroups.length || cappedGroups.some(group => group.length > MAX_PREVIEW_ITEMS),
     groups: cappedGroups.map((group) => {
       const max = {
         pixels: Math.max(...group.map((item) => item.pixels)),
@@ -418,6 +482,7 @@ function buildPreviewPayload(groups, summary) {
           score: clarityScore(item, max),
           keep: item === keep,
           hamming: hammingDistance(keep.hash, item.hash),
+          exact: keep.digest === item.digest,
         })),
       };
     }),
@@ -432,10 +497,10 @@ async function confirmPreview(scoped, groups, summary, signal, serpent) {
       dialogId: PREVIEW_DIALOG_ID,
       payload,
     });
-    if (!result || result.confirmed !== true) return null;
-    return {
-      selectedIds: Array.isArray(result.selectedIds) ? new Set(result.selectedIds) : null,
-    };
+    if (!result || result.confirmed !== true || !Array.isArray(result.selectedIds)) return null;
+    // Never accept IDs not actually shown in the capped preview.
+    const displayed = new Set(payload.groups.flatMap(group => group.items.map(item => item.id)));
+    return { selectedIds: new Set(result.selectedIds.filter(id => displayed.has(id))) };
   } catch (error) {
     if (isCancelled(signal, error)) throw error;
     await serpent.ui.notify({
@@ -473,13 +538,13 @@ async function confirmPreviewFallback(scoped, groups, summary) {
   const result = await scoped.ui.openDialog({
     title: '图片去重预览',
     width: 'wide',
-    submitLabel: `移入回收站（${summary.totalRemove} 张）`,
+    submitLabel: `移入回收站（${rows.length} 张）`,
     render(ui) {
       return ui.column(
         ui.heading('重复图片分组'),
         ui.note(
           `已分析 ${summary.analyzed} 张图片，跳过 ${summary.skipped} 张，发现 ${summary.groups} 组重复。`
-          + `每组保留分辨率与锐度最高的一张，其余 ${summary.totalRemove} 张移入回收站，预计释放 ${formatBytes(summary.freedBytes)}。`,
+          + `每组保留分辨率与锐度最高的一张，本次仅处理下面展示的 ${rows.length} 张候选图片。`,
         ),
         ui.list({
           columns: ['保留', '移入回收站', '汉明距离'],
@@ -569,6 +634,7 @@ exports.setup = async function setup(context) {
         mediaType: asset.mediaType,
         byteSize: asset.byteSize,
         locationKind: asset.locationKind,
+        currentRevisionId: asset.currentRevisionId,
       }));
     if (images.length < 2) {
       await serpent.ui.notify({ severity: 'info', title: '图片去重', message: '请至少选中 2 张图片。' });
@@ -592,9 +658,15 @@ exports.setup = async function setup(context) {
         const threshold = ui.state(options['similarity-threshold']);
         const minPixels = ui.state(options['min-pixels']);
         const includeLinked = ui.state(options['include-linked']);
+        const exactOnly = ui.state(options['exact-only']);
+        const cacheEnabled = ui.state(options['use-cache']);
+        const forceRescan = ui.state(false);
         return ui.column(
           ui.heading('扫描设置'),
-          ui.note('扫描整个资源库，按感知哈希分组并保留更清晰的图片。删除前会弹出预览确认。'),
+          ui.note('扫描整个资源库，保留更清晰的图片。缓存仅在本机保存未修改图片的特征；完全相同的文件只解码一次。删除前会弹出预览确认。'),
+          ui.toggle({ id: 'exact-only', label: '仅查找完全相同的文件（SHA-256）', value: exactOnly.get(), onChange: exactOnly.set }),
+          ui.toggle({ id: 'use-cache', label: '使用本机增量哈希缓存', value: cacheEnabled.get(), onChange: cacheEnabled.set }),
+          ui.toggle({ id: 'force-rescan', label: '本次忽略旧缓存并重新计算', value: forceRescan.get(), onChange: forceRescan.set }),
           ui.slider({
             id: 'similarity-threshold',
             label: '相似度阈值（汉明距离，越小越严格）',
@@ -629,6 +701,9 @@ exports.setup = async function setup(context) {
         'similarity-threshold': config['similarity-threshold'],
         'min-pixels': config['min-pixels'],
         'include-linked': config['include-linked'],
+        'use-cache': config['use-cache'],
+        'force-rescan': config['force-rescan'],
+        'exact-only': config['exact-only'],
       },
     });
   });
@@ -662,26 +737,40 @@ async function runDedupJob(serpent, payload, job, signal) {
     });
 
     const binaries = await loadBinaries(serpent);
-    const assets = payload.mode === 'selection'
-      ? (Array.isArray(payload.assets) ? payload.assets : await listByIDs(scoped, payload.assetIds || []))
-      : await listAllImages(scoped);
+    // Re-read only the captured IDs, not the current UI selection. Queued
+    // selection jobs may start after a content revision has changed.
+    const selectionIds = [...new Set((Array.isArray(payload.assets)
+      ? payload.assets.map(asset => asset.id) : payload.assetIds || []).filter(id => typeof id === 'string' && id))];
+    const listed = payload.mode === 'selection' ? await listByIDs(scoped, selectionIds) : await listAllImages(scoped);
+    const selected = payload.mode === 'selection' ? new Set(selectionIds) : null;
+    const assets = [...new Map(listed.filter(asset => typeof asset.id === 'string'
+      && (!selected || selected.has(asset.id))).map(asset => [asset.id, asset])).values()];
 
     if (assets.length === 0) {
       await serpent.ui.notify({ severity: 'info', title: '图片去重', message: '没有可分析的图片。' });
       return;
     }
 
-    const { features, skipped } = await analyzeAssets(
-      scoped,
-      assets,
-      options,
-      binaries,
-      signal,
-      (done) => report(done, assets.length, 'analyzing', '正在分析图片清晰度和特征'),
-    );
-    if (signal && signal.aborted) throw new Error('cancelled');
+    const cache = await openFeatureCache(serpent, libraryId, {
+      enabled: options['use-cache'], forceRefresh: options['force-rescan'],
+    });
+    const stats = { cacheHits: 0, exactReuses: 0, decoded: 0, cacheAvailable: Boolean(cache.file), cacheSaved: true };
+    let features, skipped;
+    try {
+      ({ features, skipped } = await analyzeAssets(
+        scoped, assets, options, binaries, signal,
+        (done) => report(done, assets.length, 'analyzing',
+          `分析图片 · 缓存命中 ${stats.cacheHits} · 实际解码 ${stats.decoded}`),
+        cache, stats,
+      ));
+      if (signal && signal.aborted) throw new Error('cancelled');
+      if (payload.mode !== 'selection') cache.prune(assets);
+    } finally {
+      // Completed features are reusable even if a later item was cancelled.
+      stats.cacheSaved = await cache.save();
+    }
 
-    const groups = groupDuplicates(features, options['similarity-threshold']);
+    const groups = groupDuplicates(features, options['similarity-threshold'], options['exact-only']);
     const totalRemove = groups.reduce((sum, group) => sum + group.length - 1, 0);
     const freedBytes = groups.reduce(
       (sum, group) => sum + group.slice(1).reduce((partial, item) => partial + item.byteSize, 0),
@@ -693,26 +782,26 @@ async function runDedupJob(serpent, payload, job, signal) {
       groups: groups.length,
       totalRemove,
       freedBytes,
+      ...stats,
+      exactOnly: options['exact-only'],
     };
     if (groups.length === 0) {
       await report(assets.length, assets.length, 'done', '未发现重复图片');
       await serpent.ui.notify({
         severity: 'info',
         title: '图片去重',
-        message: `已分析 ${features.length} 张图片，未发现重复。`,
+        message: `已分析 ${features.length} 张图片（缓存命中 ${stats.cacheHits}，实际解码 ${stats.decoded}），未发现重复。`,
       });
       return;
     }
 
     const confirmed = await confirmPreview(scoped, groups, summary, signal, serpent);
-    const targets = confirmed ? groups.flatMap((group) => {
-      const keep = group[0];
-      if (confirmed.selectedIds && !confirmed.selectedIds.has(keep.id)) return [];
-      return group.slice(1).filter((item) => !confirmed.selectedIds || confirmed.selectedIds.has(item.id));
-    }) : [];
+    const { targets, changed } = confirmed
+      ? await revalidateTargets(scoped, groups, confirmed.selectedIds, signal)
+      : { targets: [], changed: 0 };
     if (targets.length === 0) {
       await report(assets.length, assets.length, 'done', '已取消');
-      await serpent.ui.notify({ severity: 'info', title: '图片去重', message: '已取消，未移动任何图片。' });
+      await serpent.ui.notify({ severity: 'info', title: '图片去重', message: changed ? `有 ${changed} 张候选图片在扫描后发生变化，未移动，请重新扫描。` : '已取消，未移动任何图片。' });
       return;
     }
 
@@ -726,7 +815,7 @@ async function runDedupJob(serpent, payload, job, signal) {
     await serpent.ui.notify({
       severity: 'info',
       title: '图片去重',
-      message: `已将 ${trashedCount} 张较模糊的重复图片移入回收站，可在回收站中恢复。`,
+      message: `已将 ${trashedCount} 张重复图片移入回收站，可恢复。${changed ? ` 跳过已变化的 ${changed} 张，请重新扫描。` : ''}`,
     });
 }
 

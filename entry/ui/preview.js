@@ -196,7 +196,7 @@ function renderCard(item, group) {
   const meta = create('div', 'meta');
   const line = create('div', 'line');
   line.append(create('span', 'badge', item.keep ? '保留' : '移入回收站'));
-  line.append(create('span', '', item.keep ? '' : '距离 ' + item.hamming));
+  line.append(create('span', '', item.keep ? '' : item.exact ? '完全相同（SHA-256）' : '距离 ' + item.hamming));
   const name = create('div', 'name', item.name);
   name.title = item.name;
   meta.append(name, line, create('div', 'line', item.width + '×' + item.height + ' · ' + item.score + ' 分'));
@@ -254,6 +254,12 @@ function render(data) {
   freedBytesNode = create('strong', '', '0 B');
   stats.append(freedBytesNode);
   summary.append(stats);
+  if (typeof data.summary.cacheHits === 'number') {
+    summary.append(create('span', '', '缓存命中 ' + data.summary.cacheHits + ' 张 · 完全重复复用 '
+      + data.summary.exactReuses + ' 张 · 实际解码 ' + data.summary.decoded + ' 张'
+      + (data.summary.exactOnly ? ' · 仅完全重复模式' : '')
+      + (!data.summary.cacheAvailable ? ' · 未启用持久缓存' : !data.summary.cacheSaved ? ' · 缓存写入失败' : '')));
+  }
 
   const bar = create('div', 'selection-bar');
   const selectAll = create('button', '', '全选');
@@ -290,7 +296,7 @@ function render(data) {
     content.append(section);
   }
   if (data.truncated) {
-    content.append(create('p', 'hint', '预览分组较多，仅展示前若干组；仅勾选展示的图片会被处理。'));
+    content.append(create('p', 'hint', '预览达到展示数量上限；仅勾选并展示的图片会被处理。'));
   }
   updateSelection();
   reportSize();

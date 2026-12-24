@@ -1,7 +1,7 @@
 {
   "manifestVersion": 1,
   "id": "com.serpent.image-dedup",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "图片去重",
   "description": "Find duplicate images by perceptual hash and keep the sharpest, highest-resolution copy. Preview before moving duplicates to trash.",
   "locales": {
@@ -18,7 +18,7 @@
   "license": "MIT",
   "repository": "https://github.com/SodaCodeSave/Serpent-Plugin-ImageDeduplicator",
   "engines": {
-    "serpent": ">=0.1.0 <1.0.0",
+    "serpent": ">=0.4.1 <1.0.0",
     "pluginApi": 1
   },
   "runtime": {
@@ -35,7 +35,8 @@
     "storage.read",
     "ui.dialogs",
     "ui.notify",
-    "job.manage"
+    "job.manage",
+    "data.files"
   ],
   "contributes": {
     "commands": [
@@ -113,6 +114,20 @@
         "id": "include-linked",
         "title": "包含链接资产",
         "description": "关闭时只处理托管在资源库内的图片。",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "id": "use-cache",
+        "title": "增量哈希缓存",
+        "description": "仅在本机缓存托管图片的内容修订号与哈希，不缓存图片；相同修订无需重复读取或解码。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "id": "exact-only",
+        "title": "仅完全重复（SHA-256）",
+        "description": "只匹配字节完全相同的文件，不把感知相似的图片视为重复。",
         "type": "boolean",
         "default": false
       }
